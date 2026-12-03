@@ -5,6 +5,15 @@ Changelog
 
 All notable changes to this project will be documented in this file.
 
+`8.1.6`_ -- Unreleased
+----------------------
+Fix
+^^^
+* ``limits`` is a required dependency. ``import remoulade`` failed with an ``ImportError`` without it, also with the
+  installs that the README and the docs give (``remoulade[rabbitmq]``, ``remoulade[postgres]``).
+* Upgrade note: the ``limits`` extra is removed. pip and uv still install ``remoulade[limits]``, with a warning that
+  the extra does not exist. Remove ``limits`` from the extras in your requirements.
+
 `8.1.5`_ -- 2026-11-26
 ----------------------
 Fix
