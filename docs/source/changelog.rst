@@ -5,6 +5,16 @@ Changelog
 
 All notable changes to this project will be documented in this file.
 
+`8.1.6`_ -- Unreleased
+----------------------
+Fix
+^^^
+* ``import remoulade`` works without the ``limits`` package. It failed with an ``ImportError``, also with the installs
+  that the README and the docs give (``remoulade[rabbitmq]``, ``remoulade[postgres]``). The broker adds the rate-limit
+  middleware to its middleware order only when ``limits`` is installed.
+* ``import remoulade.rate_limits`` without ``limits`` fails with an ``ImportError`` that gives the install command
+  (``pip install remoulade[limits]``). It used to log an ``ImportWarning`` and leave the module without its middleware.
+
 `8.1.5`_ -- 2026-11-26
 ----------------------
 Fix

@@ -17,15 +17,7 @@
 
 import warnings
 
-try:
-    from .stub import StubBackend
-except ImportError:
-    warnings.warn(
-        "StubBackend is not available.  Run `pip install remoulade[limits]` to add support for that backend.",
-        ImportWarning,
-        stacklevel=2,
-    )
-
+from .stub import StubBackend
 
 try:
     from .redis import RedisBackend

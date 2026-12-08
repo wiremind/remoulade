@@ -46,7 +46,6 @@ from .middleware import (
     WorkerThreadLogging,
     default_middleware,
 )
-from .rate_limits import RateLimitBackend, RateLimitEnqueue, RateLimitProcess
 from .results import ResultBackend, Results
 from .state import MessageState, StateBackend
 
@@ -54,6 +53,7 @@ if TYPE_CHECKING:
     from .actor import Actor
     from .message import Message
     from .middleware import Middleware
+    from .rate_limits import RateLimitBackend
 
     M = TypeVar("M", bound=Middleware)
 #: The global broker instance.
@@ -82,9 +82,15 @@ def _get_middleware_order():
         MessageState,
         Cancel,
         Concurrent,
-        RateLimitEnqueue,
-        RateLimitProcess,
     ]
+
+    # The rate-limit middleware needs the optional "limits" package.
+    try:
+        from .rate_limits import RateLimitEnqueue, RateLimitProcess
+
+        middleware_order += [RateLimitEnqueue, RateLimitProcess]
+    except ImportError:
+        pass
 
     try:
         from .middleware.tracing import OpenTelemetryMiddleware
@@ -284,7 +290,7 @@ class Broker:
 
         return self._get_backend("concurrency")
 
-    def get_rate_limit_enqueue_backend(self) -> RateLimitBackend:
+    def get_rate_limit_enqueue_backend(self) -> "RateLimitBackend":
         """Get the RateLimitBackend associated with the broker
 
         Raises:
@@ -295,7 +301,7 @@ class Broker:
         """
         return self._get_backend("rate-limit-enqueue")
 
-    def get_rate_limit_process_backend(self) -> RateLimitBackend:
+    def get_rate_limit_process_backend(self) -> "RateLimitBackend":
         """Get the RateLimitBackend associated with the broker
 
         Raises:
@@ -313,10 +319,16 @@ class Broker:
             "results": (Results, NoResultBackend(message % "results")),
             "cancel": (Cancel, NoCancelBackend(message % "cancel")),
             "state": (MessageState, NoStateBackend(message % "state")),
-            "rate-limit-enqueue": (RateLimitEnqueue, NoRateLimitBackend(message % "rate-limit")),
-            "rate-limit-process": (RateLimitProcess, NoRateLimitBackend(message % "rate-limit")),
             "concurrency": (Concurrent, NoConcurrencyBackend(message % "concurrency")),
         }
+        if name.startswith("rate-limit-"):
+            # Without the optional "limits" package, the broker has no rate-limit middleware.
+            try:
+                from .rate_limits import RateLimitEnqueue, RateLimitProcess
+            except ImportError:
+                raise NoRateLimitBackend(message % "rate-limit") from None
+            backends["rate-limit-enqueue"] = (RateLimitEnqueue, NoRateLimitBackend(message % "rate-limit"))
+            backends["rate-limit-process"] = (RateLimitProcess, NoRateLimitBackend(message % "rate-limit"))
         try:
             middleware_class, exception = backends[name]
             middleware: Results | Cancel | MessageState | None = self.get_middleware(middleware_class)
