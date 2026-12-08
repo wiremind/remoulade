@@ -1,17 +1,27 @@
 import threading
 import time
 from queue import Queue
+from unittest import mock
 
 import pytest
 from redis import ConnectionError as RedisConnectionError
+from redis.asyncio.connection import Connection as AsyncConnection
 from redis.asyncio.retry import Retry as AsyncRetry
+from redis.backoff import NoBackoff
+from redis.connection import Connection
 from redis.retry import Retry
 
 import remoulade
 from remoulade import QueueJoinTimeout
 from remoulade.helpers import compute_backoff, get_actor_arguments
 from remoulade.helpers.queues import join_queue
-from remoulade.helpers.redis_client import HEALTH_CHECK_INTERVAL, async_redis_client, redis_client
+from remoulade.helpers.redis_client import (
+    HEALTH_CHECK_INTERVAL,
+    AsyncSentinelReconnectConnection,
+    SentinelReconnectConnection,
+    async_redis_client,
+    redis_client,
+)
 from remoulade.helpers.reduce import reduce
 from remoulade.results import Results
 
@@ -167,3 +177,89 @@ def test_redis_client_is_resilient_without_socket_timeout():
     assert connection_kwargs["health_check_interval"] == HEALTH_CHECK_INTERVAL
     assert isinstance(connection_kwargs["retry"], Retry)
     assert RedisConnectionError in connection_kwargs["retry_on_error"]
+
+
+@pytest.mark.parametrize(
+    ("client", "connection_class"),
+    [(redis_client, SentinelReconnectConnection), (async_redis_client, AsyncSentinelReconnectConnection)],
+)
+def test_redis_client_reconnects_through_sentinel(client, connection_class):
+    assert client(SENTINEL_URL).connection_pool.connection_class is connection_class
+
+
+def sentinel_connection(connection_class, retry_cls, get_master_address):
+    pool = mock.Mock(is_master=True, check_connection=False, get_master_address=get_master_address)
+    return connection_class(connection_pool=pool, host="old-master", port=6379, retry=retry_cls(NoBackoff(), 2))
+
+
+def connect(connects, failures=0):
+    def connect_check_health(self, check_health=True, retry_socket_connect=True):
+        connects.append((self.host, retry_socket_connect))
+        if len(connects) <= failures:
+            raise RedisConnectionError
+        self._sock = mock.Mock()
+
+    return mock.patch.object(Connection, "connect_check_health", connect_check_health)
+
+
+def connect_async(connects, failures=0):
+    async def connect_check_health(self, check_health=True, retry_socket_connect=True):
+        connects.append((self.host, retry_socket_connect))
+        if len(connects) <= failures:
+            raise RedisConnectionError
+        self._reader = mock.Mock()
+        self._writer = mock.Mock(
+            drain=mock.AsyncMock(), wait_closed=mock.AsyncMock(), transport=mock.Mock(is_closing=lambda: False)
+        )
+
+    return mock.patch.object(AsyncConnection, "connect_check_health", connect_check_health)
+
+
+def test_sentinel_reconnect_asks_sentinel_for_the_master():
+    conn = sentinel_connection(SentinelReconnectConnection, Retry, mock.Mock(return_value=("new-master", 6379)))
+    connects = []
+
+    with connect(connects):
+        conn.send_command("PING")
+
+    assert connects == [("new-master", False)]
+
+
+def test_sentinel_reconnect_asks_sentinel_again_after_a_failed_attempt():
+    conn = sentinel_connection(
+        SentinelReconnectConnection, Retry, mock.Mock(side_effect=[("master-a", 6379), ("master-b", 6379)])
+    )
+    connects = []
+
+    with connect(connects, failures=1):
+        conn.send_command("PING")
+
+    assert connects == [("master-a", False), ("master-b", False)]
+
+
+async def test_async_sentinel_reconnect_asks_sentinel_for_the_master():
+    conn = sentinel_connection(
+        AsyncSentinelReconnectConnection, AsyncRetry, mock.AsyncMock(return_value=("new-master", 6379))
+    )
+    connects = []
+
+    with connect_async(connects):
+        await conn.send_command("PING")
+    await conn.disconnect()
+
+    assert connects == [("new-master", False)]
+
+
+async def test_async_sentinel_reconnect_asks_sentinel_again_after_a_failed_attempt():
+    conn = sentinel_connection(
+        AsyncSentinelReconnectConnection,
+        AsyncRetry,
+        mock.AsyncMock(side_effect=[("master-a", 6379), ("master-b", 6379)]),
+    )
+    connects = []
+
+    with connect_async(connects, failures=1):
+        await conn.send_command("PING")
+    await conn.disconnect()
+
+    assert connects == [("master-a", False), ("master-b", False)]

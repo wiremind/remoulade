@@ -6,9 +6,10 @@ import remoulade
 
 pytest.importorskip("limits")
 
+from remoulade.helpers.redis_client import SentinelReconnectConnection
 from remoulade.rate_limits import RateLimitEnqueue, RateLimitExceeded, RateLimitSpecificationError
 from remoulade.rate_limits.backend import RateLimitBackend
-from remoulade.rate_limits.backends import StubBackend
+from remoulade.rate_limits.backends import RedisBackend, StubBackend
 
 
 def test_rate_limit_blocks_excess_enqueues(stub_broker, rate_limit_backend):
@@ -79,3 +80,10 @@ def test_rate_limit_ignored_when_option_missing(stub_broker):
 def test_rate_limit_unknown_strategy():
     with pytest.raises(ValueError, match="Unknown rate limit strategy"):
         StubBackend(strategy="unknown")
+
+
+def test_redis_backend_reconnects_through_sentinel():
+    storage = RedisBackend(url="redis+sentinel://localhost:26379/mymaster").limiter.storage
+
+    assert storage.storage.connection_pool.connection_class is SentinelReconnectConnection
+    assert storage.storage_slave.connection_pool.connection_class is SentinelReconnectConnection
