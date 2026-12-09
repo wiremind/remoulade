@@ -5,6 +5,20 @@ Changelog
 
 All notable changes to this project will be documented in this file.
 
+`8.1.6`_ -- Unreleased
+----------------------
+Fix
+^^^
+* The ``sentinel://`` clients of ``redis_client`` and ``async_redis_client`` (built by the results, cancel,
+  concurrent and state backends and the scheduler when given a ``url``) and the rate limit ``RedisBackend`` with a
+  Sentinel URL reconnect to the current master after a failover. redis-py reconnects a command that lost its
+  connection through ``connect_check_health()``, which its Sentinel connection does not override, so the command went
+  back to the old master: down, or, once it came back as a replica, refusing every write with ``READONLY``
+  (``ConnectionError: The previous master is now a slave``) until its retries ran out (redis/redis-py#3874). The
+  clients now use ``SentinelReconnectConnection`` (``AsyncSentinelReconnectConnection`` for the async client), which
+  asks Sentinel for the master on each reconnect. They go once Remoulade requires a redis-py that ships
+  redis/redis-py#4730.
+
 `8.1.5`_ -- 2026-11-26
 ----------------------
 Fix

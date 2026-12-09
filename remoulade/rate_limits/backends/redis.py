@@ -17,6 +17,7 @@
 
 from limits.storage import RedisSentinelStorage, RedisStorage, Storage
 
+from ...helpers.redis_client import SentinelReconnectConnection
 from ..backend import RateLimitBackend
 from .utils import build_limiter
 
@@ -50,7 +51,12 @@ class RedisBackend(RateLimitBackend):
 
         storage: Storage
         if "sentinel" in url:
-            storage = RedisSentinelStorage(url, key_prefix=key_prefix, **parameters)
+            storage = RedisSentinelStorage(
+                url,
+                key_prefix=key_prefix,
+                connection_class=SentinelReconnectConnection,  # type: ignore[arg-type]
+                **parameters,
+            )
         else:
             storage = RedisStorage(url, key_prefix=key_prefix, **parameters)
 
