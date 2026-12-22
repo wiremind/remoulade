@@ -163,10 +163,41 @@ def setup_logging(args, *, stream=sys.stderr):
     return get_logger("remoulade")
 
 
+def install_signal_handlers(handler):
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, handler)
+
+
 def start_worker(args, logger):
+    running = True
+
+    def boot_termhandler(signum, frame):
+        # Nothing is consumed yet, so there is nothing to wait for. os._exit rather than sys.exit: a module being
+        # imported could catch SystemExit. It skips atexit, hence the explicit removal of the PID file.
+        logger.info("Stopped while importing the modules.")
+        if args.pid_file:
+            remove_pidfile(args.pid_file, logger)
+        return os._exit(RET_OK)
+
+    def termhandler(signum, frame):
+        nonlocal running
+        if running:
+            logger.info("Stopping worker...")
+            running = False
+        else:
+            logger.warning("Killing worker...")
+            return os._exit(RET_KILLED)
+
+    # The kernel drops the signals that PID 1 (the usual case in a container) has no handler for: without one during
+    # the imports, which can take several seconds, the worker would miss its SIGTERM and run until it is killed.
+    install_signal_handlers(boot_termhandler)
+
     try:
         for module in args.modules:
             importlib.import_module(module)
+
+        # From here on, a signal lets the boot finish then stops the worker gracefully: it may already hold messages.
+        install_signal_handlers(termhandler)
 
         broker = get_broker()
         broker.emit_after("process_boot")
@@ -179,21 +210,8 @@ def start_worker(args, logger):
         logger.exception("Failed to import module.")
         return os._exit(RET_IMPORT)
 
-    def termhandler(signum, frame):
-        nonlocal running  # type: ignore
-        if running:
-            logger.info("Stopping worker...")
-            running = False
-        else:
-            logger.warning("Killing worker...")
-            return os._exit(RET_KILLED)
-
     logger.info("Worker is ready for action.")
-    signal.signal(signal.SIGINT, termhandler)
-    signal.signal(signal.SIGTERM, termhandler)
-    signal.signal(signal.SIGHUP, termhandler)
 
-    running = True
     ret_code = RET_OK
     while running:
         if worker.consumer_stopped:
