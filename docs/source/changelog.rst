@@ -5,7 +5,16 @@ Changelog
 
 All notable changes to this project will be documented in this file.
 
-`8.1.6`_ -- Unreleased
+`8.1.7`_ -- 2026-12-23
+----------------------
+Fix
+^^^
+* The worker handles ``INT``, ``TERM`` and ``HUP`` from the start of its boot. The handlers were installed after the
+  import of the modules and the start of the worker: as PID 1 of a container, where the kernel drops a signal without
+  handler, a worker stopped during its boot missed the ``TERM`` and kept working until it was killed. During the
+  imports it now exits at once with ``RET_OK``, afterwards it shuts down gracefully.
+
+`8.1.6`_ -- 2026-12-09
 ----------------------
 Fix
 ^^^
@@ -18,10 +27,6 @@ Fix
   clients now use ``SentinelReconnectConnection`` (``AsyncSentinelReconnectConnection`` for the async client), which
   asks Sentinel for the master on each reconnect. They go once Remoulade requires a redis-py that ships
   redis/redis-py#4730.
-* The worker handles ``INT``, ``TERM`` and ``HUP`` from the start of its boot. The handlers were installed after the
-  import of the modules and the start of the worker: as PID 1 of a container, where the kernel drops a signal without
-  handler, a worker stopped during its boot missed the ``TERM`` and kept working until it was killed. During the
-  imports it now exits at once with ``RET_OK``, afterwards it shuts down gracefully.
 
 `8.1.5`_ -- 2026-11-26
 ----------------------
