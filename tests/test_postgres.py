@@ -1005,6 +1005,55 @@ def test_postgres_broker_declare_queue_enables_infinite_time_partitions(postgres
 
 
 @pytest.mark.usefixtures("postgres_broker")
+def test_postgres_broker_skips_infinite_time_partitions_when_default_partition_has_rows(postgres_broker, caplog):
+    postgres_broker.declare_queue("default")
+    with postgres_broker.client.session() as session:
+        session.execute(text("UPDATE partman.part_config SET infinite_time_partitions = false"))
+        session.execute(
+            text(
+                "INSERT INTO pgmq.a_default (msg_id, vt, enqueued_at, archived_at, message)"
+                " VALUES (1, now(), now() + interval '1 year', now() + interval '1 year', '{}')"
+            )
+        )
+        session.commit()
+    postgres_broker.queues.clear()
+
+    postgres_broker.declare_queue("default")
+
+    with postgres_broker.client.session() as session:
+        flags = session.execute(
+            text("SELECT parent_table, infinite_time_partitions FROM partman.part_config ORDER BY parent_table")
+        ).all()
+    assert flags == [("pgmq.a_default", False), ("pgmq.q_default", True)]
+    assert "pgmq.a_default_default holds rows" in caplog.text
+
+
+def test_postgres_broker_declares_queue_when_infinite_time_partitions_fails(caplog):
+    broker = PostgresBroker(url=TEST_POSTGRES_URL, middleware=[])
+    broker.client.engine.begin = Mock(return_value=_StubTransaction(Mock()))
+    broker.client.validate_queue_name = Mock()
+    broker.client.create_indexes = Mock()
+    broker.client.enable_infinite_time_partitions = Mock(side_effect=RuntimeError("permission denied"))
+    broker._queue_exists = Mock(return_value=True)
+
+    broker.declare_queue("default")
+
+    assert "default" in broker.queues
+    assert "Failed to enable infinite_time_partitions" in caplog.text
+
+
+def test_enable_infinite_time_partitions_is_a_noop_without_pg_partman():
+    broker = PostgresBroker(url=TEST_POSTGRES_URL, middleware=[])
+    connection = Mock()
+    connection.execute.return_value.scalar_one.return_value = None
+    broker.client.engine.begin = Mock(return_value=_StubTransaction(connection))
+
+    broker.client.enable_infinite_time_partitions("default")
+
+    connection.execute.assert_called_once()
+
+
+@pytest.mark.usefixtures("postgres_broker")
 def test_postgres_worker_processes_native_delayed_messages_without_delay_queue(postgres_broker):
     seen = []
 

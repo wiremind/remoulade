@@ -187,6 +187,22 @@ class PostgresBroker(Broker):
                 exc_info=True,
             )
 
+    def _try_enable_infinite_time_partitions(self, queue_name: str) -> None:
+        """Try to keep pg_partman creating partitions for an idle queue.
+
+        A failure (e.g. a role without access to ``part_config``) is logged: the queue works without it.
+        """
+        try:
+            self.client.enable_infinite_time_partitions(queue_name)
+        except Exception as e:
+            self.logger.warning(
+                "Failed to enable infinite_time_partitions for queue %s; pg_partman may stop creating its partitions "
+                "while it is idle. Error: %s",
+                queue_name,
+                e,
+                exc_info=True,
+            )
+
     def _queue_exists(self, queue_name: str) -> bool:
         """Return whether the queue already exists in PostgreSQL."""
         queues = self.client.list_queues(conn=self._current_connection)
@@ -244,8 +260,8 @@ class PostgresBroker(Broker):
                     self._try_enable_notify(queue_name)
 
             self.client.create_indexes(queue_name, self._current_connection)
-            self.client.enable_infinite_time_partitions(queue_name, self._current_connection)
 
+        self._try_enable_infinite_time_partitions(queue_name)
         self.queues[queue_name] = None
 
         if not queue_exists:
