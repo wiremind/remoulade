@@ -38,17 +38,6 @@ if TYPE_CHECKING:
 CONSUMER_RESTART_MAX_RETRIES = int(os.getenv("remoulade_restart_max_retries", 10))  # noqa: SIM112
 
 
-def build_extra(message, max_input_size: int | None = None):
-    return {
-        **message.options.get("logging_metadata", {}),
-        "message_id": message.message_id,
-        "input": {
-            "args": str(message.args)[:max_input_size],
-            "kwargs": str(message.kwargs)[:max_input_size],
-        },
-    }
-
-
 class Worker:
     """Workers consume messages off of all declared queues and
     distribute those messages to individual worker threads for
@@ -450,8 +439,6 @@ class _WorkerThread(Thread):
           message(MessageProxy)
         """
         try:
-            extra = build_extra(message, 1000)
-            self.logger.debug("Received message %s with id %r.", message, message.message_id, extra=extra)
             self.broker.emit_before("process_message", message)
 
             res = None
