@@ -132,6 +132,7 @@ The following middleware are all enabled by default.
 .. autoclass:: remoulade.middleware.Retries
 .. autoclass:: remoulade.middleware.ShutdownNotifications
 .. autoclass:: remoulade.middleware.TimeLimit
+.. autoclass:: remoulade.middleware.WorkerThreadLogging
 
 Middleware Errors
 ^^^^^^^^^^^^^^^^^
