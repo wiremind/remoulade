@@ -227,7 +227,14 @@ The following metrics are exported:
   A *gauge* for the number of delayed messages currently in memory.
 
 ``remoulade_message_duration_milliseconds``
-  A *histogram* for the time spent processing messages.
+  A *summary* for the time spent processing messages.
+
+``remoulade_actor_duration_milliseconds``
+  A *histogram* for the time spent running actors, failed runs included.
+  An actor only appears once it has run on the worker. For the 95th
+  percentile of each actor::
+
+    histogram_quantile(0.95, sum by (le, actor_name) (rate(remoulade_actor_duration_milliseconds_bucket[5m])))
 
 All metrics define labels for ``queue_name`` and ``actor_name``.
 

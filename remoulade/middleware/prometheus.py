@@ -34,6 +34,9 @@ DEFAULT_HTTP_PORT = int(os.getenv("remoulade_prom_port", "9191"))  # noqa: SIM11
 #: The default HTTP port the exposition server should listen on.
 DEFAULT_LABEL = "default"
 
+#: The upper bounds, in milliseconds, of the actor duration histogram: from 10ms to 30 minutes, the default time limit.
+ACTOR_DURATION_BUCKETS = (10, 50, 100, 500, 1_000, 5_000, 15_000, 60_000, 300_000, 1_800_000)
+
 
 class Prometheus(Middleware):
     """A middleware that exports stats via Prometheus_.
@@ -70,6 +73,7 @@ class Prometheus(Middleware):
         self.total_retried_messages = None
         self.total_rejected_messages = None
         self.message_durations = None
+        self.actor_durations = None
         self.message_time_in_queue = None
 
     @property
@@ -88,7 +92,8 @@ class Prometheus(Middleware):
         return message.queue_name, self._get_label(actor)
 
     def _init_labels(self, actor, worker=None):
-        # initialize the metrics for all labels to 0
+        # initialize the metrics for all labels to 0, except actor_durations: a worker declares many more actors than it
+        # runs, and each one would expose every bucket
         metrics = [
             self.total_errored_messages,
             self.total_retried_messages,
@@ -137,6 +142,13 @@ class Prometheus(Middleware):
             "remoulade_message_duration_milliseconds",
             "The time spent processing messages.",
             ["queue_name", "actor_name"],
+            registry=self.registry,
+        )
+        self.actor_durations = prom.Histogram(
+            "remoulade_actor_duration_milliseconds",
+            "The time spent running actors.",
+            ["queue_name", "actor_name"],
+            buckets=ACTOR_DURATION_BUCKETS,
             registry=self.registry,
         )
         self.message_time_in_queue = prom.Summary(
@@ -199,3 +211,6 @@ class Prometheus(Middleware):
 
     after_skip_message = after_process_message
     after_message_canceled = after_process_message
+
+    def after_actor_execution(self, broker, message, *, runtime=0):
+        self.actor_durations.labels(*self._get_labels(broker, message)).observe(runtime)
