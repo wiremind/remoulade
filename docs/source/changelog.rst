@@ -5,6 +5,15 @@ Changelog
 
 All notable changes to this project will be documented in this file.
 
+`8.2.0`_ -- Unreleased
+----------------------
+Feat
+^^^^
+* The worker no longer logs ``Received message`` twice per message at DEBUG. ``WorkerThreadLogging`` already logs it,
+  so the copy of ``remoulade.worker.WorkerThread`` is gone, along with ``remoulade.worker.build_extra``. That copy
+  ignored a ``WorkerThreadLogging`` subclass that overrides ``build_extra`` or ``before_process_message``, for example
+  to keep some arguments out of the logs. A broker without ``WorkerThreadLogging`` no longer logs ``Received message``.
+
 `8.1.7`_ -- 2026-12-23
 ----------------------
 Fix
