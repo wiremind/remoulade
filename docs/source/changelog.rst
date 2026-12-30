@@ -19,9 +19,11 @@ Fix
 * ``PostgresBroker`` enables pg_partman's ``infinite_time_partitions`` on the queue and archive tables it
   declares, existing queues included. Without it, a table that stays empty gets no new partitions and its
   messages pile up in the default partition. The missing partitions are created at the same time. A table whose
-  default partition already holds rows is skipped with a warning: move the rows with pg_partman's
-  ``partition_data_proc``, then restart a worker. pg_partman 5.2 or later is recommended: earlier versions ignore
-  the retention here, and create one partition per day since the newest one of an idle queue.
+  default partition already holds rows is skipped with a warning: move the rows, then restart a worker. Use
+  ``partition_data_proc`` for an archive table (``a_<queue>``). It fails on a queue table (``q_<queue>``), whose
+  ``msg_id`` is an identity column: run ``partition_data_time('pgmq.q_<queue>', p_override_system_value := true)``
+  until it returns 0, which needs pg_partman 5.3.1 or later. pg_partman 5.2 or later is recommended in any case:
+  earlier versions ignore the retention here, and create one partition per day since the newest one of an idle queue.
 
 `8.1.7`_ -- 2026-12-23
 ----------------------

@@ -1079,13 +1079,26 @@ def test_postgres_broker_retries_infinite_time_partitions_after_a_concurrent_mai
 
 
 @pytest.mark.usefixtures("postgres_broker")
-def test_postgres_broker_warns_about_rows_in_the_default_partition_when_the_flag_is_on(postgres_broker, caplog):
+@pytest.mark.parametrize(
+    ("table", "columns", "move_rows"),
+    [
+        ("a_default", "msg_id, archived_at", "CALL partman.partition_data_proc('pgmq.a_default')"),
+        (
+            "q_default",
+            "read_ct, enqueued_at",
+            "SELECT partman.partition_data_time('pgmq.q_default', p_override_system_value := true)",
+        ),
+    ],
+)
+def test_postgres_broker_warns_about_rows_in_the_default_partition_when_the_flag_is_on(
+    postgres_broker, caplog, table, columns, move_rows
+):
     postgres_broker.declare_queue("default")
     with postgres_broker.client.session() as session:
         session.execute(
             text(
-                "INSERT INTO pgmq.a_default (msg_id, vt, enqueued_at, archived_at, message)"
-                " VALUES (1, now(), now() + interval '1 year', now() + interval '1 year', '{}')"
+                f"INSERT INTO pgmq.{table} ({columns}, vt, message)"  # noqa: S608
+                " VALUES (1, now() + interval '1 year', now(), '{}')"
             )
         )
         session.commit()
@@ -1093,7 +1106,8 @@ def test_postgres_broker_warns_about_rows_in_the_default_partition_when_the_flag
 
     postgres_broker.declare_queue("default")
 
-    assert "pgmq.a_default_default holds rows" in caplog.text
+    assert f"pgmq.{table}_default holds rows" in caplog.text
+    assert move_rows in caplog.text
 
 
 @pytest.mark.usefixtures("postgres_broker")

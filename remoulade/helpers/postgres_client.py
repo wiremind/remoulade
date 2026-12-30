@@ -120,11 +120,19 @@ class RemouladePostgresClient(SQLAlchemyPGMQueue):
             if is_enabled is None:
                 return
             if connection.execute(text(f'SELECT 1 FROM pgmq."{table}_default" LIMIT 1')).first() is not None:  # noqa: S608
+                # partition_data_proc cannot insert the msg_id of a q_ table, which is GENERATED ALWAYS.
+                move_rows = (
+                    f"SELECT {partman}.partition_data_time('pgmq.{table}', p_override_system_value := true)"
+                    " until it returns 0 (pg_partman 5.3.1 or later)"
+                    if table.startswith("q_")
+                    else f"CALL {partman}.partition_data_proc('pgmq.{table}')"
+                )
                 logger.warning(
                     "pgmq.%s_default holds rows: pg_partman may create no new partitions for pgmq.%s. Move the rows "
-                    "with pg_partman's partition_data_proc, then restart a worker.",
+                    "with %s, then restart a worker.",
                     table,
                     table,
+                    move_rows,
                 )
                 return
             if is_enabled:
