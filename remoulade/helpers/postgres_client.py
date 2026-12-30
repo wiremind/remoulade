@@ -84,50 +84,65 @@ class RemouladePostgresClient(SQLAlchemyPGMQueue):
             for table in (f"q_{queue_name}", f"a_{queue_name}"):
                 connection.execute(text(f'CREATE INDEX IF NOT EXISTS "{table}_msg_id_idx" ON pgmq."{table}" (msg_id)'))
 
-    def enable_infinite_time_partitions(self, queue_name: str) -> None:
-        """Make pg_partman premake the queue and archive partitions ahead of now(), not of their newest row.
+    def enable_infinite_time_partitions(self, table: str, *, lock_timeout: str = "3s") -> None:
+        """Make pg_partman premake the partitions of a ``q_`` or ``a_`` table ahead of now(), not of its newest row.
 
         Without it, an empty table never gets new partitions and messages end up in the default one.
         Idempotent: also fixes queues created before remoulade set it. No-op without pg_partman.
 
-        A table whose default partition holds rows is skipped with a warning: pg_partman could not create the
-        partitions these rows belong to, and before 5.5 that error stops the maintenance of every table.
+        Creates the missing partitions in the same transaction: a message sent before the next maintenance would
+        go to the default partition, and before 5.5 that stops the maintenance of every table.
 
-        Runs in its own transaction: waiting for a ``part_config`` row while holding locks on the queue
-        tables can deadlock with ``run_maintenance``.
+        A table whose default partition holds rows is skipped with a warning, for the same reason. The warning is
+        logged even if the flag is already on.
+
+        One transaction per table: with two tables in one, it can deadlock with ``run_maintenance``, which updates
+        their ``part_config`` rows in its own order.
+
+        Raises:
+          RuntimeError: If the table still has no partition for now(), e.g. because another maintenance is running.
+            The flag stays off, so the next declaration tries again.
+          sqlalchemy.exc.OperationalError: If it waits on a lock past ``lock_timeout``.
         """
-        assert_valid_queue_name(queue_name)
+        parent_table = {"parent_table": f"pgmq.{table}"}
         with self.engine.begin() as connection:
             partman_schema = connection.execute(text("SELECT pgmq._get_pg_partman_schema()")).scalar_one()
             if partman_schema is None:
                 return
-            part_config = f"{connection.dialect.identifier_preparer.quote(partman_schema)}.part_config"
-            for table in (f"q_{queue_name}", f"a_{queue_name}"):
-                parent_table = {"parent_table": f"pgmq.{table}"}
-                is_disabled = connection.execute(
-                    text(
-                        f"SELECT 1 FROM {part_config}"  # noqa: S608
-                        " WHERE parent_table = :parent_table AND NOT infinite_time_partitions"
-                    ),
-                    parent_table,
-                ).first()
-                if is_disabled is None:
-                    continue
-                if connection.execute(text(f'SELECT 1 FROM pgmq."{table}_default" LIMIT 1')).first() is not None:  # noqa: S608
-                    logger.warning(
-                        "pgmq.%s_default holds rows: infinite_time_partitions stays off for pgmq.%s, which may get no "
-                        "new partitions. Move the rows with pg_partman's partition_data_proc, then restart a worker.",
-                        table,
-                        table,
-                    )
-                    continue
-                connection.execute(
-                    text(
-                        f"UPDATE {part_config} SET infinite_time_partitions = true"  # noqa: S608
-                        " WHERE parent_table = :parent_table"
-                    ),
-                    parent_table,
+            partman = connection.dialect.identifier_preparer.quote(partman_schema)
+            connection.execute(
+                text("SELECT set_config('lock_timeout', :lock_timeout, true)"), {"lock_timeout": lock_timeout}
+            )
+            is_enabled = connection.execute(
+                text(f"SELECT infinite_time_partitions FROM {partman}.part_config WHERE parent_table = :parent_table"),  # noqa: S608
+                parent_table,
+            ).scalar_one_or_none()
+            if is_enabled is None:
+                return
+            if connection.execute(text(f'SELECT 1 FROM pgmq."{table}_default" LIMIT 1')).first() is not None:  # noqa: S608
+                logger.warning(
+                    "pgmq.%s_default holds rows: pg_partman may create no new partitions for pgmq.%s. Move the rows "
+                    "with pg_partman's partition_data_proc, then restart a worker.",
+                    table,
+                    table,
                 )
+                return
+            if is_enabled:
+                return
+            connection.execute(
+                text(
+                    f"UPDATE {partman}.part_config SET infinite_time_partitions = true"  # noqa: S608
+                    " WHERE parent_table = :parent_table"
+                ),
+                parent_table,
+            )
+            connection.execute(text(f"SELECT {partman}.run_maintenance(:parent_table)"), parent_table)
+            has_current_partition = connection.execute(
+                text(f"SELECT table_exists FROM {partman}.show_partition_name(:parent_table, now()::text)"),  # noqa: S608
+                parent_table,
+            ).scalar_one()
+            if not has_current_partition:
+                raise RuntimeError(f"pg_partman created no partition for now() on pgmq.{table}")
 
     def patch_headers(self, queue: str, msg_id: int, patch: dict[str, Any], conn: Connection | None = None) -> bool:
         """Merge ``patch`` into an enqueued message's headers, key by key.

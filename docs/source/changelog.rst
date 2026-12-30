@@ -18,8 +18,9 @@ Fix
 ^^^
 * ``PostgresBroker`` enables pg_partman's ``infinite_time_partitions`` on the queue and archive tables it
   declares, existing queues included. Without it, a table that stays empty gets no new partitions and its
-  messages pile up in the default partition. A table whose default partition already holds rows is skipped with
-  a warning: move the rows with pg_partman's ``partition_data_proc``, then restart a worker.
+  messages pile up in the default partition. The missing partitions are created at the same time. A table whose
+  default partition already holds rows is skipped with a warning: move the rows with pg_partman's
+  ``partition_data_proc``, then restart a worker.
 
 `8.1.7`_ -- 2026-12-23
 ----------------------
