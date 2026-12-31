@@ -20,11 +20,12 @@ from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from functools import partial
 from queue import Empty, Full, LifoQueue
-from threading import Lock, local
+from threading import Event, Lock, local
 from typing import TYPE_CHECKING, Any, Final, override
 
 from amqpstorm import AMQPChannelError, AMQPConnectionError, AMQPError, Channel, UriConnection
 from amqpstorm.compatibility import urlparse
+from amqpstorm.rpc import Rpc
 
 from ..broker import Broker, Consumer, MessageProxy
 from ..common import current_millis
@@ -42,6 +43,41 @@ DEAD_MESSAGE_TTL: Final[int] = 86400000 * 7
 #: The max number of times to attempt an enqueue operation in case of
 #: a connection error.
 MAX_ENQUEUE_ATTEMPTS: Final[int] = 6
+
+#: How long to wait for an answer from RabbitMQ (seconds).
+RPC_TIMEOUT: Final[int] = 60
+
+#: How often to look for a lost connection while waiting for an answer (seconds).
+RPC_ERROR_CHECK_INTERVAL: Final[float] = 0.01
+
+
+class _WakeUpRpc(Rpc):
+    """Wakes up the thread waiting for a delivery confirmation when it arrives.
+
+    amqpstorm sleeps 10 ms between two checks, so each confirmed enqueue takes at least 10 ms.
+    """
+
+    def __init__(self, default_adapter, timeout):
+        super().__init__(default_adapter, timeout=timeout)
+        self._answered = Event()
+
+    @override
+    def on_frame(self, frame_in):
+        is_answer = super().on_frame(frame_in)
+        if is_answer:
+            self._answered.set()
+        return is_answer
+
+    @override
+    def _wait_for_request(self, uuid, connection_adapter=None):
+        deadline = time.monotonic() + self._timeout
+        while not self._response[uuid]:
+            connection_adapter.check_for_errors()
+            if time.monotonic() > deadline:
+                self._raise_rpc_timeout_error(uuid)
+            # A lost connection does not set the event: the next check_for_errors() raises it.
+            self._answered.wait(RPC_ERROR_CHECK_INTERVAL)
+            self._answered.clear()
 
 
 class RabbitmqBroker(Broker):
@@ -163,8 +199,9 @@ class RabbitmqBroker(Broker):
             self._connection = None
 
     def channel_factory(self, confirm_delivery):
-        channel = self.connection.channel()
+        channel = self.connection.channel(rpc_timeout=RPC_TIMEOUT)
         if confirm_delivery:
+            channel.rpc = _WakeUpRpc(channel, timeout=RPC_TIMEOUT)
             channel.confirm_deliveries()
         return channel
 

@@ -34,6 +34,8 @@ Fix
   and the type of each such argument, and the enqueue is retried once with each such argument replaced by its
   ``str``; JSON-serializable arguments are kept as they are. An enqueue that already worked, with ``PickleEncoder``
   for instance, is unchanged.
+* ``RabbitmqBroker`` returns from a confirmed enqueue as soon as RabbitMQ confirms it. amqpstorm sleeps 10 ms between
+  two checks for the confirmation, so every enqueue with ``confirm_delivery`` took at least 10 ms.
 
 Breaking changes
 ^^^^^^^^^^^^^^^^

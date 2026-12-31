@@ -4,9 +4,11 @@ from unittest import mock
 from unittest.mock import Mock, call
 
 import pytest
+from amqpstorm import AMQPChannelError, AMQPConnectionError
 
 import remoulade
 from remoulade import ActorNotFound, Message, QueueJoinTimeout, Worker, group
+from remoulade.brokers.rabbitmq import _WakeUpRpc
 from remoulade.common import current_millis
 from remoulade.errors import MessageNotDelivered
 from remoulade.middleware import CurrentMessage
@@ -510,3 +512,46 @@ def test_rabbitmq_broker_delivery_confirmation_and_group_transaction(mocked_chan
     remoulade.group([do_work.message()]).run()
     assert mocked_channel.call_count == 2
     assert mocked_channel.call_args == call(False)
+
+
+@mock.patch("remoulade.brokers.rabbitmq.RPC_ERROR_CHECK_INTERVAL", 5)
+@mock.patch("amqpstorm.rpc.IDLE_WAIT", 5)
+@pytest.mark.confirm_delivery(True)
+def test_rabbitmq_confirmed_enqueue_returns_when_the_confirmation_arrives(rabbitmq_broker):
+    @remoulade.actor
+    def do_nothing():
+        pass
+
+    rabbitmq_broker.declare_actor(do_nothing)
+
+    # Given that the queues are declared and that a channel is open
+    with mock.patch("amqpstorm.rpc.IDLE_WAIT", 0.01):
+        do_nothing.send()
+
+    # When I enqueue messages
+    start = time.monotonic()
+    for _ in range(3):
+        do_nothing.send()
+
+    # Then none of them waited for the next check
+    assert time.monotonic() - start < 5
+
+
+def test_rabbitmq_rpc_raises_when_the_connection_is_lost():
+    # Given a request waiting for its answer on a connection lost after the first check
+    adapter = Mock()
+    adapter.check_for_errors.side_effect = [None, AMQPConnectionError("connection lost")]
+    rpc = _WakeUpRpc(adapter, timeout=60)
+    uuid = rpc.register_request(["Basic.Ack"])
+
+    # Then the wait stops with the error of the connection
+    with pytest.raises(AMQPConnectionError, match="connection lost"):
+        rpc.get_request(uuid, raw=True)
+
+
+def test_rabbitmq_rpc_raises_when_the_answer_never_arrives():
+    rpc = _WakeUpRpc(Mock(), timeout=0.05)
+    uuid = rpc.register_request(["Basic.Ack"])
+
+    with pytest.raises(AMQPChannelError, match="took too long"):
+        rpc.get_request(uuid, raw=True)
