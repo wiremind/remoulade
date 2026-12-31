@@ -10,6 +10,7 @@ import pytest
 from psycopg import sql as psycopg_sql
 from pydantic import BaseModel
 from sqlalchemy import JSON, Column, Integer, MetaData, Table, func
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.sql import select, text
 
 import remoulade
@@ -173,6 +174,7 @@ def test_postgres_broker_checks_queue_existence_on_its_transaction_connection():
     broker.client.create_partitioned_queue = Mock()
     broker.client.enable_notify = Mock()
     broker.client.create_indexes = Mock()
+    broker.client.enable_infinite_time_partitions = Mock()
     broker.client.list_queues = Mock(return_value=[])
 
     transaction_connection = Mock()
@@ -228,6 +230,7 @@ def test_postgres_broker_does_not_fail_when_enable_notify_raises(caplog):
     broker.client.enable_notify = Mock(side_effect=RuntimeError("notify unavailable"))
     broker._queue_exists = Mock(return_value=False)
     broker.client.create_indexes = Mock()
+    broker.client.enable_infinite_time_partitions = Mock()
 
     broker.declare_queue("default")
 
@@ -242,6 +245,7 @@ def test_postgres_broker_declare_queue_is_idempotent_when_queue_already_exists()
     broker.client.enable_notify = Mock()
     broker._queue_exists = Mock(return_value=True)
     broker.client.create_indexes = Mock()
+    broker.client.enable_infinite_time_partitions = Mock()
 
     broker.declare_queue("default")
 
@@ -265,6 +269,7 @@ def test_postgres_broker_poll_only_mode_opens_no_listener_and_skips_enable_notif
     broker.client.enable_notify = Mock()
     broker._queue_exists = Mock(return_value=False)
     broker.client.create_indexes = Mock()
+    broker.client.enable_infinite_time_partitions = Mock()
 
     broker.declare_queue("default")
 
@@ -878,6 +883,7 @@ def test_postgres_consumer_decodes_payload_with_global_encoder(pydantic_encoder)
     broker.client.enable_notify = Mock()
     broker._queue_exists = Mock(return_value=False)
     broker.client.create_indexes = Mock()
+    broker.client.enable_infinite_time_partitions = Mock()
     _install_listener(broker, available=False)
 
     @remoulade.actor(actor_name="typed.actor", queue_name="default")
@@ -981,6 +987,166 @@ def test_postgres_broker_declare_queue_creates_msg_id_index_on_all_partitions(po
 
     assert "q_default" in tables  # the partitioned parent
     assert len(tables) > 1  # propagated to at least one partition
+
+
+@pytest.mark.usefixtures("postgres_broker")
+def test_postgres_broker_declare_queue_enables_infinite_time_partitions(postgres_broker):
+    postgres_broker.declare_queue("default")
+    with postgres_broker.client.session() as session:
+        session.execute(text("UPDATE partman.part_config SET infinite_time_partitions = false"))
+        session.commit()
+    postgres_broker.queues.clear()  # a queue created before the flag existed, seen by a new worker
+
+    postgres_broker.declare_queue("default")
+
+    with postgres_broker.client.session() as session:
+        flags = session.execute(
+            text(
+                "SELECT parent_table, infinite_time_partitions FROM partman.part_config"
+                " WHERE parent_table IN ('pgmq.q_default', 'pgmq.a_default')"
+            )
+        ).all()
+    assert sorted(flags) == [("pgmq.a_default", True), ("pgmq.q_default", True)]
+
+
+@pytest.mark.usefixtures("postgres_broker")
+def test_postgres_broker_skips_infinite_time_partitions_when_default_partition_has_rows(postgres_broker, caplog):
+    postgres_broker.declare_queue("default")
+    with postgres_broker.client.session() as session:
+        session.execute(text("UPDATE partman.part_config SET infinite_time_partitions = false"))
+        session.execute(
+            text(
+                "INSERT INTO pgmq.a_default (msg_id, vt, enqueued_at, archived_at, message)"
+                " VALUES (1, now(), now() + interval '1 year', now() + interval '1 year', '{}')"
+            )
+        )
+        session.commit()
+    postgres_broker.queues.clear()
+
+    postgres_broker.declare_queue("default")
+
+    with postgres_broker.client.session() as session:
+        flags = session.execute(
+            text("SELECT parent_table, infinite_time_partitions FROM partman.part_config ORDER BY parent_table")
+        ).all()
+    assert flags == [("pgmq.a_default", False), ("pgmq.q_default", True)]
+    assert "pgmq.a_default_default holds rows" in caplog.text
+
+
+def _make_queue_idle(broker):
+    """Leave the default queue as one that went idle: flag off, no partition from today on."""
+    broker.declare_queue("default")
+    with broker.client.session() as session:
+        session.execute(text("UPDATE partman.part_config SET infinite_time_partitions = false"))
+        for table in ("q_default", "a_default"):
+            partitions = session.execute(
+                text(
+                    "SELECT partition_tablename FROM partman.show_partitions(:parent_table)"
+                    " WHERE right(partition_tablename, 8) >= to_char(now(), 'YYYYMMDD')"
+                ),
+                {"parent_table": f"pgmq.{table}"},
+            ).scalars()
+            for partition in partitions.all():
+                session.execute(text(f'DROP TABLE pgmq."{partition}"'))
+        session.commit()
+    broker.queues.clear()
+
+
+@pytest.mark.usefixtures("postgres_broker")
+def test_postgres_broker_declare_queue_creates_the_missing_partitions_of_an_idle_queue(postgres_broker):
+    _make_queue_idle(postgres_broker)
+
+    postgres_broker.declare_queue("default")
+    postgres_broker.client.send("default", {})
+
+    with postgres_broker.client.session() as session:
+        assert session.execute(text("SELECT count(*) FROM pgmq.q_default_default")).scalar_one() == 0
+        session.execute(text("SELECT partman.run_maintenance()"))
+
+
+@pytest.mark.usefixtures("postgres_broker")
+def test_postgres_broker_retries_infinite_time_partitions_after_a_concurrent_maintenance(postgres_broker, caplog):
+    _make_queue_idle(postgres_broker)
+    flags = text("SELECT DISTINCT infinite_time_partitions FROM partman.part_config")
+
+    with postgres_broker.client.session() as session:
+        session.execute(text("SELECT pg_advisory_xact_lock(hashtext('pg_partman run_maintenance'))"))
+        postgres_broker.declare_queue("default")
+        assert session.execute(flags).scalars().all() == [False]
+    assert "created no partition for now() on pgmq.q_default" in caplog.text
+
+    postgres_broker.queues.clear()
+    postgres_broker.declare_queue("default")
+
+    with postgres_broker.client.session() as session:
+        assert session.execute(flags).scalars().all() == [True]
+
+
+@pytest.mark.usefixtures("postgres_broker")
+@pytest.mark.parametrize(
+    ("table", "columns", "move_rows"),
+    [
+        ("a_default", "msg_id, archived_at", "CALL partman.partition_data_proc('pgmq.a_default')"),
+        (
+            "q_default",
+            "read_ct, enqueued_at",
+            "SELECT partman.partition_data_time('pgmq.q_default', p_override_system_value := true)",
+        ),
+    ],
+)
+def test_postgres_broker_warns_about_rows_in_the_default_partition_when_the_flag_is_on(
+    postgres_broker, caplog, table, columns, move_rows
+):
+    postgres_broker.declare_queue("default")
+    with postgres_broker.client.session() as session:
+        session.execute(
+            text(
+                f"INSERT INTO pgmq.{table} ({columns}, vt, message)"  # noqa: S608
+                " VALUES (1, now() + interval '1 year', now(), '{}')"
+            )
+        )
+        session.commit()
+    postgres_broker.queues.clear()
+
+    postgres_broker.declare_queue("default")
+
+    assert f"pgmq.{table}_default holds rows" in caplog.text
+    assert move_rows in caplog.text
+
+
+@pytest.mark.usefixtures("postgres_broker")
+def test_enable_infinite_time_partitions_does_not_wait_for_a_maintenance(postgres_broker):
+    _make_queue_idle(postgres_broker)
+
+    with postgres_broker.client.session() as session:
+        session.execute(text("UPDATE partman.part_config SET maintenance_last_run = now()"))
+        with pytest.raises(OperationalError, match="lock timeout"):
+            postgres_broker.client.enable_infinite_time_partitions("q_default", lock_timeout="100ms")
+
+
+def test_postgres_broker_declares_queue_when_infinite_time_partitions_fails(caplog):
+    broker = PostgresBroker(url=TEST_POSTGRES_URL, middleware=[])
+    broker.client.engine.begin = Mock(return_value=_StubTransaction(Mock()))
+    broker.client.validate_queue_name = Mock()
+    broker.client.create_indexes = Mock()
+    broker.client.enable_infinite_time_partitions = Mock(side_effect=RuntimeError("permission denied"))
+    broker._queue_exists = Mock(return_value=True)
+
+    broker.declare_queue("default")
+
+    assert "default" in broker.queues
+    assert "Failed to enable infinite_time_partitions" in caplog.text
+
+
+def test_enable_infinite_time_partitions_is_a_noop_without_pg_partman():
+    broker = PostgresBroker(url=TEST_POSTGRES_URL, middleware=[])
+    connection = Mock()
+    connection.execute.return_value.scalar_one.return_value = None
+    broker.client.engine.begin = Mock(return_value=_StubTransaction(connection))
+
+    broker.client.enable_infinite_time_partitions("q_default")
+
+    connection.execute.assert_called_once()
 
 
 @pytest.mark.usefixtures("postgres_broker")
