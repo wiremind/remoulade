@@ -5,7 +5,7 @@ Changelog
 
 All notable changes to this project will be documented in this file.
 
-`8.2.0`_ -- Unreleased
+`9.0.0`_ -- 2026-12-31
 ----------------------
 Feat
 ^^^^
