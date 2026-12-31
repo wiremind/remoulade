@@ -14,6 +14,10 @@ Feat
   It defaults to ``logging.INFO``, as before. The logs of failed, skipped and canceled messages keep their own level.
 * The ``started_log_level`` and ``finished_log_level`` options set the level of one of these two logs. ``None`` disables
   a log. Combining them with ``log_level`` in the same place raises a ``MiddlewareError``.
+* The ``Prometheus`` middleware exposes ``remoulade_actor_duration_milliseconds``, a histogram of the time spent running
+  each actor, by ``queue_name`` and ``actor_name``, to compute percentiles.
+  ``remoulade_message_duration_milliseconds``, a summary, only gives an average. The series of an actor are created the
+  first time it runs on a worker, not at boot, to limit their number: ``rate()`` and ``increase()`` miss that first run.
 
 `9.0.0`_ -- 2026-12-31
 ----------------------
