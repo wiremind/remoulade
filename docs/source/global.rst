@@ -60,6 +60,7 @@
 .. |TestMessageStateAPI| replace:: :class:`TestMessageStateAPI<remoulade.tests.state.TestMessageStateAPI>`
 .. |TimeLimitExceeded| replace:: :class:`TimeLimitExceeded<remoulade.middleware.TimeLimitExceeded>`
 .. |TimeLimit| replace:: :class:`TimeLimit<remoulade.middleware.TimeLimit>`
+.. |WorkerThreadLogging| replace:: :class:`WorkerThreadLogging<remoulade.middleware.WorkerThreadLogging>`
 .. |Worker_join| replace:: :meth:`Worker.join<remoulade.Worker.join>`
 .. |Worker_pause| replace:: :meth:`Worker.pause<remoulade.Worker.pause>`
 .. |Worker_resume| replace:: :meth:`Worker.resume<remoulade.Worker.resume>`

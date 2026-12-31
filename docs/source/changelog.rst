@@ -5,6 +5,16 @@ Changelog
 
 All notable changes to this project will be documented in this file.
 
+`9.1.0`_ -- Unreleased
+----------------------
+Feat
+^^^^
+* The ``log_level`` option sets the level of the ``Started Actor`` and ``Finished Actor`` logs, on a message, an actor
+  (``@remoulade.actor(log_level=logging.DEBUG)``) or the middleware (``WorkerThreadLogging(log_level=logging.DEBUG)``).
+  It defaults to ``logging.INFO``, as before. The logs of failed, skipped and canceled messages keep their own level.
+* The ``started_log_level`` and ``finished_log_level`` options set the level of one of these two logs. ``None`` disables
+  a log. Combining them with ``log_level`` in the same place raises a ``MiddlewareError``.
+
 `9.0.0`_ -- 2026-12-31
 ----------------------
 Feat

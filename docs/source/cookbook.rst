@@ -171,6 +171,27 @@ Same fields in multiple levels or options are overwritten following the standard
 .. note::
     Because they are already used in logging, "message_id" and "input" cannot be used as fields in logging_metadata.
 
+The |WorkerThreadLogging| middleware, enabled by default, logs ``Started Actor`` and ``Finished Actor`` at INFO for each message.
+Use the log_level option to change their level, for example to keep them for an important actor only::
+
+    broker.add_middleware(WorkerThreadLogging(log_level=logging.DEBUG))
+
+    @remoulade.actor(log_level=logging.INFO)
+    def export():
+        ...
+
+Use started_log_level and finished_log_level to set the level of one of the two logs. None disables a log::
+
+    @remoulade.actor(started_log_level=None, finished_log_level=logging.DEBUG)
+    def scraping():
+        ...
+
+log_level already sets both logs: combining it with started_log_level or finished_log_level on the same actor, message or
+middleware raises a MiddlewareError.
+
+The message level has priority over the actor level, which has priority over the middleware level.
+The logs of failed, skipped and canceled messages keep their own level.
+
 Error Reporting
 ---------------
 
